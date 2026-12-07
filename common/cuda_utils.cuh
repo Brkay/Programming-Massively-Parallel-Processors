@@ -102,3 +102,14 @@ inline void print_device_info() {
     printf("Device: %s (CC %d.%d, %d SMs)\n", p.name, p.major, p.minor,
            p.multiProcessorCount);
 }
+
+// CPU reference, i-k-j order so the inner loop is contiguous (fast enough
+// for 2048). Accumulates over k in the same order as the kernels.
+static void matmul_cpu(const float *M, const float *N, float *P, int W) {
+    for (int i = 0; i < W * W; ++i) P[i] = 0.0f;
+    for (int i = 0; i < W; ++i)
+        for (int k = 0; k < W; ++k) {
+            float m = M[i * W + k];
+            for (int j = 0; j < W; ++j) P[i * W + j] += m * N[k * W + j];
+        }
+}

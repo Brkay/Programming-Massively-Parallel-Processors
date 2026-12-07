@@ -54,16 +54,7 @@ __global__ void MatrixMulKernelThreadPerCol(float *M, float *N, float *P, int Wi
 //    (row kernel is strided by Width on M and P); both launch only Width
 //    threads, so most SMs sit idle.
 
-// CPU reference, i-k-j order so the inner loop is contiguous (fast enough
-// for 2048). Accumulates over k in the same order as the kernels.
-static void matmul_cpu(const float *M, const float *N, float *P, int W) {
-    for (int i = 0; i < W * W; ++i) P[i] = 0.0f;
-    for (int i = 0; i < W; ++i)
-        for (int k = 0; k < W; ++k) {
-            float m = M[i * W + k];
-            for (int j = 0; j < W; ++j) P[i * W + j] += m * N[k * W + j];
-        }
-}
+
 
 // Block-size sweep rows are collected here and printed as a second table
 // after the main one.

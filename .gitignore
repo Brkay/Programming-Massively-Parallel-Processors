@@ -1,1 +1,23 @@
 *.pdf
+
+# IDEs (a pattern without a leading slash matches at every level,
+# so this also covers chapter_03/.idea/)
+.idea/
+.vscode/
+*.code-workspace
+*.iml
+
+# Build output (CLion profiles and plain CMake)
+cmake-build-*/
+build/
+compile_commands.json
+.cache/
+
+# Profiler reports
+*.ncu-rep
+*.nsys-rep
+*.qdrep
+
+# OS junk
+.DS_Store
+Thumbs.db
