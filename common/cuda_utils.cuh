@@ -103,8 +103,7 @@ inline void print_device_info() {
            p.multiProcessorCount);
 }
 
-// CPU reference, i-k-j order so the inner loop is contiguous (fast enough
-// for 2048). Accumulates over k in the same order as the kernels.
+// CPU reference, i-k-j order so the inner loop is contiguous. Accumulates over k in the same order as the kernels.
 static void matmul_cpu(const float *M, const float *N, float *P, int W) {
     for (int i = 0; i < W * W; ++i) P[i] = 0.0f;
     for (int i = 0; i < W; ++i)
