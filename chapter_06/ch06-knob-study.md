@@ -17,8 +17,8 @@ Known starting point (ncu, 2026-12-28): DRAM 6–9% busy; top stall **MIO thrott
 |---|---|---|---|---|---|
 | 1 | Coalescing / corner turning | Wasted global sectors | Bank conflicts on the transposed store (fixed by padding) | `exercise_02.cu` kernels 1–4 | **Done** (below) |
 | 2 | Occupancy via smaller tile | Latency (more warps to switch to) | Half the reuse, so 2× L1/L2 traffic | TILE_SIZE = 16 vs 32 (same code) | **Done** (below) |
-| 3 | Thread coarsening | Shared loads per FMA (the MIO limiter) | Registers per thread, possibly occupancy | `ch06-lab-02-coarsened-matmul.md`, `lab_02_coarsened_matmul.cu` | **Done** (below) |
-| 4 | Bigger tile (64×64) | Global traffic (more reuse per load) | Shared memory per block; needs coarsening, since a block can't exceed 1024 threads | Optional extension of lab 2 (2D register tile) | After 3 |
+| 3 | Thread coarsening | Shared loads per FMA (the MIO limiter) | Registers per thread, possibly occupancy | `lab_02_coarsened_matmul.cu` | **Done** (below) |
+| 4 | Bigger tile (64×64) | Global traffic (more reuse per load) | Shared memory per block; needs coarsening, since a block can't exceed 1024 threads | Optional next step after study 3 (2D register tile) | After 3 |
 | 5 | Double buffering (barrier removal, 6.7) | Barrier waits | 2× shared memory, so occupancy | `ch06-lab-guide.md` (1D smoothing) | After the ch5 lab |
 | 6 | Prefetch with `cp.async` | Global load latency | 2× shared memory, more complex code | Extra experiment on kernel 4, if the book doesn't cover it | Later |
 
@@ -71,7 +71,7 @@ Four kernels, same tile (32×32) and launch: K1 row-major B (reference), K2 colu
 
 Profiled at width 2048 (at 4096 the instrumented ncu pass of tile 16 exceeded the display watchdog, error 702). Kernel 1 unless stated. Durations are under ncu (locked clocks).
 
-**Prediction (Claude, before the run):** about the same speed or slower, because MIO throttle, not latency, was the limiter. **Wrong for this size.**
+**Prediction (before the run):** about the same speed or slower, because MIO throttle, not latency, was the limiter. **Wrong for this size.**
 
 | | Tile 32 | Tile 16 | Change |
 |---|---:|---:|---|
@@ -90,7 +90,7 @@ Profiled at width 2048 (at 4096 the instrumented ncu pass of tile 16 exceeded th
 **Why tile 16 won (from the data, plus one hypothesis):**
 - The work per FMA in shared memory is identical, yet IPC rose 32% and MIO stalls fell. So the MIO queue was not saturated all the time; it was **bursty**.
 - Hypothesis (consistent with the numbers, not directly measured): with **one block per SM**, every `__syncthreads()` stops the whole SM. All warps load together (memory busy, math idle), then all compute together (MIO busy), then all wait at the barrier. With **six independent blocks**, one block can load while another computes and a third waits, so the pipes are kept busy more evenly. More blocks hide **barrier and phase** gaps, not just DRAM latency.
-- The cost (2× L1/L2 traffic) was cheap here because everything hit in L2. At 4096 (L2 hit rate ~88%) the balance may differ: compare the 4096 timing table of both builds.
+- The cost (2× L1/L2 traffic) was cheap here because everything hit in L2. At 4096 (L2 hit rate ~88%) the balance may differ; not measured.
 
 **Bank conflicts at tile 16 (exact match with the bank arithmetic):**
 - K3 unpadded `B_ds[16][16]`: a warp covers two tile rows, bank = (16·tx + ty) mod 32, so only 4 distinct banks: **8-way**. Measured: 117.4 M excess / 16.8 M B stores = **7 extra per store**. ✓
