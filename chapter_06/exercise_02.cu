@@ -45,7 +45,7 @@
 // ===========================================================================
 // Kernel 1: B row-major
 // ===========================================================================
-__global__ void matrixMulCornerTuning(const float* __restrict__ A,
+__global__ void matrixMulCoarsened(const float* __restrict__ A,
                                       const float* __restrict__ B,
                                       float* __restrict__ C,
                                       const int n,
@@ -256,7 +256,7 @@ struct KernelVariant {
 };
 
 static const KernelVariant variants[] = {
-    {"1 row-major B",                matrixMulCornerTuning,                 B_ROW_MAJOR},
+    {"1 row-major B",                matrixMulCoarsened,                 B_ROW_MAJOR},
     {"2 col-major B, naive",         matrixMulCornerTuningColMajorB,        B_COLUMN_MAJOR},
     {"3 col-major B, corner-turned", matrixMulCornerTurningColMajorB,       B_COLUMN_MAJOR},
     {"4 col-major B, turned+padded", matrixMulCornerTurningColMajorBPadded, B_COLUMN_MAJOR},
