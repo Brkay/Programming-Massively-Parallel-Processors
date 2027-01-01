@@ -1,6 +1,6 @@
 # PMPP Chapter 6: Performance Considerations, Exercise Answers
 
-> Exercise numbers follow the 5th edition. The exercise text is copied from what Berkay pasted in the thread. Berkay solves each one first; this file records the reviewed answer.
+> Exercise numbers follow the 5th edition.
 
 ---
 
@@ -113,7 +113,7 @@ __global__ void matrixMulCornerTuning(const float* __restrict__ A,
 
 The only difference in the column-major version below is the B load: the element (inner, col) moves from `inner * k + col` to `col * m + inner`.
 
-**Starting point: Berkay's from-scratch kernel** (`from-scratch/tiled-matmul/tiled_matmul_b_colmajor.cu`). It computes `C = A·B` with A n×m row-major, B m×k column-major, C n×k row-major, and `TILE_SIZE = 32`. It is correct, but its B load is not coalesced:
+**Starting point: the from-scratch kernel** (`from-scratch/tiled-matmul/tiled_matmul_b_colmajor.cu`). It computes `C = A·B` with A n×m row-major, B m×k column-major, C n×k row-major, and `TILE_SIZE = 32`. It is correct, but its B load is not coalesced:
 
 ```cpp
 #define TILE_SIZE 32
@@ -278,7 +278,45 @@ __global__ void matrixMulCornerTurningColMajorB(const float* __restrict__ A,
 
 Differences from the starting kernel: the B load block (indices, bounds check, transposed store), the `+ 1` on `B_ds`, and the phase count written as an integer ceiling (same value as `ceil(m / (float)TILE_SIZE)`, but without float math in the loop condition). For the corner-turned version *without* padding, drop the `+ 1`.
 
-**To verify in ncu (when it is run):** Sectors/Req for the B global load should go from 32 to 4. The shared-store bank conflicts should go from about 31 extra wavefronts per request (unpadded) to 0 (padded). Duration should drop for all three versions in order: naive column-major, corner-turned, corner-turned plus padded.
+### Measured on the RTX 4080 (median of 10 launches, all 12 correctness shapes PASS for all four kernels)
+
+| width | kernel | time (ms) | GFLOP/s | time vs kernel 1 |
+|---:|:---|---:|---:|---:|
+| 2048 | 1 row-major B | 4.650 | 3694.6 | 1.00× |
+| 2048 | 2 column-major B, naive | 5.828 | 2947.9 | 1.25× |
+| 2048 | 3 column-major B, corner-turned | 5.890 | 2916.8 | 1.27× |
+| 2048 | 4 column-major B, corner-turned + padded | 4.597 | 3737.4 | 0.99× |
+| 4096 | 1 row-major B | 33.763 | 4070.7 | 1.00× |
+| 4096 | 2 column-major B, naive | 41.850 | 3284.1 | 1.24× |
+| 4096 | 3 column-major B, corner-turned | 41.442 | 3316.4 | 1.23× |
+| 4096 | 4 column-major B, corner-turned + padded | 33.095 | 4152.9 | 0.98× |
+
+- **Data:** the naive column-major load costs about 25%. Corner turning **alone** recovers nothing (kernel 3 ≈ kernel 2). Corner turning **plus padding** brings it back to the row-major speed (kernel 4 ≈ kernel 1; the 1–2% difference is within run-to-run noise until repeated).
+- **From the code:** kernel 3 fixes the global load but adds a 32-way bank conflict on the `B_ds` store; kernel 4 removes it. So both problems are real, and each one alone costs about the same here.
+### Nsight Compute, first launch at width 4096 (`--set detailed`)
+
+| | K1 row-major | K2 col-major naive | K3 corner-turned | K4 turned + padded |
+|---|---:|---:|---:|---:|
+| Duration (ms, under ncu) | 37.78 | 46.92 | 46.39 | 37.01 |
+| Global load requests | 134.2 M | 134.2 M | 134.2 M | 134.2 M |
+| Global sectors requested from L1 | 536.9 M | 2,418 M | 536.9 M | 536.9 M |
+| Sectors / request | 4 | 18 | 4 | 4 |
+| Excessive global sectors | 0 | 1,879 M (78%) | 0 | 0 |
+| L1 hit rate | 0% | 77.7% | 0% | 0% |
+| Sectors L1 → L2 (all kernels) | 536.9 M | 536.9 M | 536.9 M | 536.9 M |
+| DRAM read | 2.24 GB | 2.03 GB | 1.86 GB | 1.97 GB |
+| Shared wavefronts (ideal 3,355 M) | 3,355 M | 3,355 M | 5,436 M | 3,355 M |
+| Excessive shared wavefronts | 0 | 0 | 2,080 M (38%) | 0 |
+| Top stall: MIO throttle (samples) | 2.09 M | 2.09 M | 2.31 M | 2.09 M |
+| Long scoreboard stalls | 0.43 M | 0.88 M | 0.65 M | 0.35 M |
+| Barrier stalls | 0.23 M | 0.64 M | 0.59 M | 0.22 M |
+| Occupancy (theoretical = achieved) | 66.7% | 66.7% | 66.7% | 66.7% |
+
+- **Kernel 2, global side:** Sectors/Req is 18, the average of A (4) and B (32). The 1,879 M excess sectors are exactly B's 67.1 M requests × 28 extra sectors.
+- **Why kernel 2 is only 25% slower:** L1 catches the waste (hit rate 77.7%). Warp `ty+1` reads the next inner index of the same columns, which lies in sectors warp `ty` already fetched. L1 → L2 traffic is identical for all four kernels (536.9 M sectors). The cost stays inside the SM, as extra L1 wavefronts and longer load latency, which shows up as more long-scoreboard and barrier stalls.
+- **Kernel 3, shared side:** global is fixed (4 sectors/request, 0 excess), but the transposed store adds 2,080 M excess wavefronts. The 134.2 M shared stores are two `STS` instructions per phase (A tile and B tile), so the B store runs 67.1 M times: 2,080 M / 67.1 M = **31 excess wavefronts per B store**, exactly the 32-way conflict predicted. The Source page puts 100% of the excess on the B-tile `STS`.
+- **Kernel 4:** zero excess on both sides, and every counter matches kernel 1.
+- **What limits all four kernels:** MIO throttle is the top stall everywhere. The shared-memory instruction queue is full because the inner loop issues about one shared load per FMA (2.68 G shared loads; the compiler merged four `A_ds` reads into one 128-bit load). DRAM is nearly idle (about 2 GB read in 37 ms). Occupancy is 66.7%: one 1024-thread block per SM, limited by warps per block (and by registers and shared memory, which give the same limit). Thread coarsening (lab 2) targets exactly this limit.
 
 ---
 
