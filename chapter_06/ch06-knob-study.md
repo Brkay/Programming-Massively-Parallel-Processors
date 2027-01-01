@@ -17,7 +17,7 @@ Known starting point (ncu, 2026-12-28): DRAM 6–9% busy; top stall **MIO thrott
 |---|---|---|---|---|---|
 | 1 | Coalescing / corner turning | Wasted global sectors | Bank conflicts on the transposed store (fixed by padding) | `exercise_02.cu` kernels 1–4 | **Done** (below) |
 | 2 | Occupancy via smaller tile | Latency (more warps to switch to) | Half the reuse, so 2× L1/L2 traffic | TILE_SIZE = 16 vs 32 (same code) | **Done** (below) |
-| 3 | Thread coarsening | Shared loads per FMA (the MIO limiter) | Registers per thread, possibly occupancy | `ch06-lab-02-coarsened-matmul.md` | Kernel to write |
+| 3 | Thread coarsening | Shared loads per FMA (the MIO limiter) | Registers per thread, possibly occupancy | `ch06-lab-02-coarsened-matmul.md`, `lab_02_coarsened_matmul.cu` | **Done** (below) |
 | 4 | Bigger tile (64×64) | Global traffic (more reuse per load) | Shared memory per block; needs coarsening, since a block can't exceed 1024 threads | Optional extension of lab 2 (2D register tile) | After 3 |
 | 5 | Double buffering (barrier removal, 6.7) | Barrier waits | 2× shared memory, so occupancy | `ch06-lab-guide.md` (1D smoothing) | After the ch5 lab |
 | 6 | Prefetch with `cp.async` | Global load latency | 2× shared memory, more complex code | Extra experiment on kernel 4, if the book doesn't cover it | Later |
@@ -97,3 +97,66 @@ Profiled at width 2048 (at 4096 the instrumented ncu pass of tile 16 exceeded th
 - K4 padded `B_ds[16][17]`: bank = (17·tx + ty) mod 32 has exactly one collision (tx = 15 and tx = 0 with the next ty): **2-way**. Measured: 16.8 M excess / 16.8 M = **1 extra per store**. ✓ Padding by 1 is conflict-free only when a warp covers one full row.
 
 **Lesson:** the profile's top stall told us *which* unit was busy, not *whether* it was busy all the time. Occupancy (more independent blocks) can help even a kernel that isn't DRAM-bound, by filling the gaps around barriers.
+
+---
+
+## Study 3: thread coarsening (32×32 tile, block 32 × BLOCK_ROWS)
+
+Each thread computes `32 / BLOCK_ROWS` outputs in one column (tile rows `ty + p·BLOCK_ROWS`), reading `B_ds[j][tx]` once per `j` into a register and reusing it for all its outputs. All builds pass the 12 correctness shapes.
+
+**Timing (median of 10 launches, normal run):**
+
+| BLOCK_ROWS | Threads per block | Outputs per thread | 2048 (ms) | 4096 (ms) | GFLOP/s at 4096 | Speedup vs baseline at 4096 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 32 (baseline) | 1024 | 1 | 4.61–4.65 | 33.90–34.43 | ~4,050 | 1.00× |
+| 16 | 512 | 2 | 2.520 | 18.042 | 7,618 | 1.88× |
+| 8 | 256 | 4 | 1.796 | 13.469 | 10,204 | 2.52× |
+| 4 | 128 | 8 | **1.449** | **11.508** | **11,942** | **2.99×** |
+| 2 | 64 | 16 | 2.126 | 14.951 | 9,192 | 2.27× |
+
+**Shared loads per FMA, from the code** (the compiler reads `A_ds` four `j` values at a time with one 128-bit load, as seen in the exercise 2 SASS):
+A costs 1/4 load per FMA in every build; B costs 1/(outputs per thread). So 0.25 + 1/P per FMA.
+
+| Outputs per thread P | Shared loads per FMA | Speedup if time ∝ shared loads | Measured speedup |
+|---:|---:|---:|---:|
+| 1 | 1.25 | 1.00× | 1.00× |
+| 2 | 0.75 | 1.67× | 1.88× |
+| 4 | 0.50 | 2.50× | 2.52× |
+| 8 | 0.375 | 3.33× | 2.99× |
+| 16 | 0.31 | 4.00× | 2.27× |
+
+**What the data shows:**
+- Up to 4 outputs per thread, the speedup follows the shared-load count almost exactly: the MIO limiter from studies 1 and 2 was the real bottleneck, and coarsening relieved it.
+- At 8 outputs the curve bends (3.0× measured vs 3.3× from the model) but is still the fastest: about 11.9 TFLOP/s, 3× the baseline.
+- At 16 outputs it gets **slower** than at 8, although it needs the fewest shared loads. A different limit has taken over.
+
+**Registers from `-Xptxas -v` (coarsened kernel; baseline 38), no spills in any build:** 2 outputs: 40; 4 outputs: 40; 8 outputs: 54; 16 outputs: 48 (fewer than at 8, so registers are not what slows the 16-output build). With 54 registers and 128-thread blocks, registers allow about 9 blocks = 36 warps per SM (75% occupancy), while 4 outputs with 40 registers reaches 100% (6 blocks of 256). So at 8 outputs the register cost already shows, yet the kernel is still fastest.
+
+**ncu at width 2048 (coarsened kernel; baseline in the first column):**
+
+| | Baseline | 2 outputs | 4 outputs | 8 outputs | 16 outputs |
+|---|---:|---:|---:|---:|---:|
+| Duration (ms, under ncu) | 4.66 | 2.52 | 1.80 | **1.45** | 2.11 |
+| Registers per thread | 38 | 40 | 40 | 54 | 48 |
+| Achieved occupancy | 66.7% | 98.2% | 96.1% | 70.7% | 42.7% |
+| Shared load instructions | 335.5 M | 201.3 M | 134.2 M | 100.7 M | **151.0 M** |
+| Shared loads per FMA (268.4 M FMA instr.) | 1.25 | 0.75 | 0.50 | 0.375 | **0.56** |
+| Shared load wavefronts | 402.7 M | 268.5 M | 201.3 M | 167.8 M | 151.0 M |
+| Stall MIO throttle (cycles per instr.) | 21.2 | 22.4 | 11.7 | 6.2 | 4.8 |
+| Stall short scoreboard | 0.0 | 0.1 | 3.4 | 1.5 | 1.0 |
+| Stall long scoreboard | 3.7 | 2.5 | 1.2 | 0.6 | 2.1 |
+| Stall barrier | 2.2 | 3.2 | 3.3 | 2.1 | 0.5 |
+| Global load requests / sectors per request | 16.8 M / 4 | same | same | same | same |
+
+**What the data shows:**
+- **The shared-load model is exact up to 8 outputs:** 1.25, 0.75, 0.50, 0.375 loads per FMA, precisely the 0.25 + 1/P predicted from the code. Global traffic is identical in every build (same tiles), so the whole speedup comes from fewer shared loads.
+- **The limiter moves:** MIO throttle per instruction falls from 21 to 6 cycles. At 4 and 8 outputs, short scoreboard (waiting for a shared load's *result*) appears: the queue is no longer full, and what remains is load latency.
+- **Why 16 outputs is slower, two measured causes:**
+  1. **The compiler changed the A loads.** 16 outputs needs *more* shared loads than 8 (151 M vs 101 M, 0.56 per FMA instead of the expected 0.31), and wavefronts equal instructions, so the 128-bit `LDS.128` reads of `A_ds` are gone. 0.56 = 1/16 (B) + 1/2 (A) matches A being read two `j` values at a time (64-bit loads). **Verified in SASS (Source page, inner loop):** the 16-output build reads `A_ds` with `LDS.64`, the 8-output build with `LDS.128`. Likely reason for the compiler's choice: four `j` values × 16 rows would need 64 registers just for A, so it kept fewer registers (48 instead of 54) and paid in loads.
+  2. **Occupancy 42.7%** (the predicted ~45%): ~9 KB of shared memory per block allows only about 11 blocks per SM, and 64-thread blocks fill just ~700 of 1536 thread slots. Long-scoreboard stalls rise again (2.1) with fewer warps to hide latency.
+- **8 outputs wins despite 70.7% occupancy** (54 registers limit it): fewest shared loads and enough warps.
+
+**Lessons:**
+- Coarsening trades registers and occupancy for fewer shared loads per FMA; the best point is where both are still acceptable (8 outputs here, 3× the baseline).
+- The compiler is part of the design: it can silently change the instruction mix (128-bit vs 64-bit loads) when register pressure rises. Instruction counts in ncu reveal it.
+- A small block size plus a fixed shared-memory tile means few threads per SM; that's why production kernels coarsen in 2D (e.g. 4×4 outputs per thread) and use bigger tiles instead of ever-thinner blocks.

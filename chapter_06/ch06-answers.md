@@ -403,7 +403,16 @@ __global__ void vecAdd(const float* __restrict__ a,
 - **Grid size:** the formula equals `ceil(N / (4·threadNumbers))` blocks, so the grid has `threadNumbers · ceil(N / (4·threadNumbers)) ≥ N/4` threads. When `N % 4 ≠ 0`, the exact quotient N/4 is larger than `floor(N/4)`, so the integer thread count is at least `floor(N/4) + 1`, and the tail thread always exists. Example: N = 4097, 256 threads per block gives 5 blocks = 1280 threads ≥ 1025 needed. N = 1030 gives 2 blocks = 512 ≥ 258.
 - **Small N:** for N < 4, N/4 = 0, so thread 0 takes the else branch and walks all N elements.
 
-**To measure (optional):** compare with the scalar vecadd. Expect the same DRAM bytes, about 4× fewer load instructions (`LDG.E.128` in SASS), and similar or slightly better runtime, since vecadd is memory-bound.
+**Measured on the RTX 4080** (all 11 correctness sizes PASS, including N < 4 and every N % 4; mean of 20 launches):
+
+| N | float4 (ms, GB/s) | scalar (ms, GB/s) |
+|---:|---:|---:|
+| 2^26 | 1.264, 637.0 | 1.234, 652.7 |
+| 2^26 + 3 | 1.295, 621.7 | 1.266, 636.3 |
+| 2^26 (again, after 2^26 + 3) | 1.284, 627.0 | 1.234, 652.8 |
+
+- **float4 vs scalar:** the same speed, both near the DRAM bandwidth (~717 GB/s spec). vecadd moves 12 bytes per FLOP and is memory-bound; the scalar version is already fully coalesced, so wider loads cut instructions but not bytes, and bytes are the limit.
+- **The tail costs nothing measurable:** 2^26 + 3 is within ~2% of 2^26. (A first run had shown 2^26 + 3 about 40% slower for *both* kernels; the re-run, with 2^26 timed before and after it, did not reproduce it, so that was a one-off measurement disturbance, not the kernel. Lesson: repeat a surprising measurement before explaining it.)
 
 ---
 

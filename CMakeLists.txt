@@ -61,5 +61,5 @@ target_include_directories(pmpp_common INTERFACE ${CMAKE_SOURCE_DIR}/common)
 # CHAPTERS
 # ==========================================
 add_subdirectory(chapter_03)
-# add_subdirectory(chapter_04)
-# add_subdirectory(chapter_05)
+ add_subdirectory(chapter_05)
+add_subdirectory(chapter_06)
