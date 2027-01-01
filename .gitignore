@@ -21,3 +21,4 @@ compile_commands.json
 # OS junk
 .DS_Store
 Thumbs.db
+profiles/
